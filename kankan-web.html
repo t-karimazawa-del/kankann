@@ -1,0 +1,530 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>KANKANN 🚦 踏切イライラMAP</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<!-- Firebase compat SDK -->
+<script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-firestore-compat.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body,#root{width:100%;height:100%;overflow:hidden;background:#080812}
+@import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Noto+Sans+JP:wght@400;700&display=swap');
+</style>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Noto+Sans+JP:wght@400;700&display=swap" rel="stylesheet">
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useCallback, useRef } = React;
+
+// ── FIREBASE CONFIG ──────────────────────────
+const FB_CONFIG = {
+  apiKey:            "AIzaSyC46-8mFFv60KOFjGao9nTI4EEj2e",
+  authDomain:        "kankan-f59dd.firebaseapp.com",
+  projectId:         "kankan-f59dd",
+  storageBucket:     "kankan-f59dd.firebasestorage.app",
+  messagingSenderId: "497361394232",
+  appId:             "1:497361394232:web:1b3c6a56c2b23ad9",
+};
+let db = null;
+try {
+  if(!firebase.apps.length) firebase.initializeApp(FB_CONFIG);
+  db = firebase.firestore();
+} catch(e) { console.warn('Firebase init error:', e); }
+
+// ── AUDIO ─────────────────────────────────────
+let _ctx=null;
+function getCtx(){if(!_ctx)_ctx=new(window.AudioContext||window.webkitAudioContext)();if(_ctx.state==='suspended')_ctx.resume();return _ctx;}
+function beep({freq=440,type='square',dur=0.08,vol=0.15,delay=0}){try{const ctx=getCtx(),o=ctx.createOscillator(),g=ctx.createGain();o.connect(g);g.connect(ctx.destination);o.type=type;o.frequency.value=freq;const t=ctx.currentTime+delay;g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(0.001,t+dur);o.start(t);o.stop(t+dur+0.01);}catch(e){}}
+const SFX={
+  tap:()=>beep({freq:330,type:'square',dur:0.05,vol:0.14}),
+  tapHard:()=>{beep({freq:220,type:'square',dur:0.04,vol:0.2});beep({freq:440,type:'square',dur:0.07,vol:0.12,delay:0.03});},
+  levelUp:()=>[523,659,784,1047].forEach((f,i)=>beep({freq:f,type:'square',dur:0.13,vol:0.18,delay:i*0.1})),
+  owner:()=>[392,523,659,784,1047].forEach((f,i)=>beep({freq:f,type:'square',dur:0.15,vol:0.2,delay:i*0.08})),
+  badge:()=>[784,880,988].forEach((f,i)=>beep({freq:f,type:'triangle',dur:0.18,vol:0.15,delay:i*0.1})),
+  milestone:()=>[330,440,550,660].forEach((f,i)=>beep({freq:f,type:'sawtooth',dur:0.1,vol:0.12,delay:i*0.07})),
+  nav:()=>beep({freq:220,type:'square',dur:0.04,vol:0.08}),
+};
+
+// ── DATA ──────────────────────────────────────
+const INIT=[
+  {id:1,name:"旗の台・踏切",line:"東急池上線",area:"東京・品川区",lat:35.60,lng:139.71,taps:284000,owner:"テツオ",ownerTaps:12400},
+  {id:2,name:"経堂・踏切",line:"小田急線",area:"東京・世田谷区",lat:35.65,lng:139.64,taps:54000,owner:"まさる",ownerTaps:3200},
+  {id:3,name:"守口・踏切",line:"京阪本線",area:"大阪・守口市",lat:34.73,lng:135.55,taps:21000,owner:"なにわ王",ownerTaps:1800},
+  {id:4,name:"淡路・踏切",line:"阪急京都線",area:"大阪・淀川区",lat:34.74,lng:135.52,taps:8500,owner:"ひろき",ownerTaps:620},
+  {id:5,name:"三河島・踏切",line:"JR常磐線",area:"東京・荒川区",lat:35.73,lng:139.78,taps:3200,owner:"あらかわ",ownerTaps:410},
+  {id:6,name:"布施・踏切",line:"近鉄奈良線",area:"大阪・東大阪市",lat:34.68,lng:135.56,taps:1800,owner:null,ownerTaps:0},
+  {id:7,name:"金山・踏切",line:"名鉄本線",area:"愛知・名古屋市",lat:35.15,lng:136.88,taps:900,owner:null,ownerTaps:0},
+  {id:8,name:"新川崎・踏切",line:"JR南武線",area:"神奈川・川崎市",lat:35.53,lng:139.68,taps:450,owner:null,ownerTaps:0},
+  {id:9,name:"春日部・踏切",line:"東武スカイツリーライン",area:"埼玉・春日部市",lat:35.98,lng:139.75,taps:220,owner:null,ownerTaps:0},
+  {id:10,name:"鶴見・踏切",line:"JR鶴見線",area:"神奈川・横浜市",lat:35.51,lng:139.68,taps:150,owner:null,ownerTaps:0},
+  {id:11,name:"深草・踏切",line:"近鉄京都線",area:"京都・伏見区",lat:34.94,lng:135.77,taps:80,owner:null,ownerTaps:0},
+  {id:12,name:"西明石・踏切",line:"JR山陽本線",area:"兵庫・明石市",lat:34.65,lng:134.96,taps:30,owner:null,ownerTaps:0},
+];
+
+// ── LEVEL ─────────────────────────────────────
+function getLevel(t){if(t<1000)return 0;return Math.min(100,Math.floor(Math.log10(t)-2));}
+const LV=[
+  {min:0,col:"#556677",name:"穏やか",emoji:"😐"},
+  {min:1,col:"#00ff88",name:"プチイライラ",emoji:"😤"},
+  {min:5,col:"#00ccff",name:"イライラ中",emoji:"😠"},
+  {min:10,col:"#cc44ff",name:"激イライラ",emoji:"🤬"},
+  {min:20,col:"#ff8800",name:"怒り爆発",emoji:"💢"},
+  {min:30,col:"#ff4400",name:"鬼怒",emoji:"👹"},
+  {min:50,col:"#ff0040",name:"伝説",emoji:"💀"},
+  {min:80,col:"#ffd700",name:"GODLIKE",emoji:"👑"},
+];
+function lvInfo(lv){return[...LV].reverse().find(l=>lv>=l.min)||LV[0];}
+function lvPrg(taps){const lv=getLevel(taps);if(lv>=100)return{pct:100,rem:0};const s=lv===0?0:Math.pow(10,lv+2),e=Math.pow(10,lv+3);return{pct:Math.min(100,((taps-s)/(e-s))*100),rem:Math.max(0,e-taps)};}
+
+// ── BADGES ───────────────────────────────────
+const BADGES=[
+  {id:'first',icon:'🐣',name:'にわか',desc:'初タップ！',chk:s=>s.total>=1},
+  {id:'k1',icon:'😤',name:'常連',desc:'累計1,000タップ',chk:s=>s.total>=1000},
+  {id:'k10',icon:'💢',name:'廃人',desc:'累計10,000タップ',chk:s=>s.total>=10000},
+  {id:'k100',icon:'👹',name:'修羅',desc:'累計100,000タップ',chk:s=>s.total>=100000},
+  {id:'owner1',icon:'👑',name:'オーナー',desc:'踏切オーナーになった',chk:s=>s.owned>=1},
+  {id:'owner3',icon:'🏯',name:'大地主',desc:'3踏切でオーナー',chk:s=>s.owned>=3},
+  {id:'retake',icon:'⚔️',name:'奪還王',desc:'オーナーを奪い返した',chk:s=>s.retake>=1},
+  {id:'speed',icon:'⚡',name:'神速',desc:'10秒で30回以上',chk:s=>s.speed>=30},
+  {id:'s50',icon:'🔥',name:'本気',desc:'1セッションで50回',chk:s=>s.sesMax>=50},
+  {id:'s200',icon:'🚨',name:'キレた',desc:'1セッションで200回',chk:s=>s.sesMax>=200},
+  {id:'s500',icon:'🌋',name:'噴火',desc:'1セッションで500回',chk:s=>s.sesMax>=500},
+  {id:'early',icon:'🌅',name:'早起き番人',desc:'朝6〜7時台にタップ',chk:s=>s.earlyBird},
+  {id:'night',icon:'🌙',name:'夜更かし番人',desc:'深夜0〜1時にタップ',chk:s=>s.nightOwl},
+];
+
+// ── UTILS ─────────────────────────────────────
+function fmt(n){if(n>=1e6)return(n/1e6).toFixed(1)+'M';if(n>=1e4)return(n/1e3).toFixed(0)+'K';if(n>=1e3)return(n/1e3).toFixed(1)+'K';return String(n);}
+const MS={10:'10 COMBO!',50:'50 COMBO!!',100:'100 COMBO!!!',200:'200 COMBO!!!!',500:'500 COMBO!!!!!'};
+const MY_NAME='あなた';
+
+// ── INJECT CSS ───────────────────────────────
+const CSS=`
+@keyframes marquee{0%{transform:translateX(110%)}100%{transform:translateX(-110%)}}
+@keyframes crtfl{0%,100%{opacity:1}93%{opacity:.97}95%{opacity:.91}97%{opacity:.97}}
+@keyframes kpop{0%{transform:scale(1)}40%{transform:scale(1.35);color:#ffd700}100%{transform:scale(1)}}
+@keyframes kfly{0%{opacity:1;transform:translate(-50%,-50%) scale(1.1)}100%{opacity:0;transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) scale(0)}}
+@keyframes ktoast{0%{opacity:0;transform:translate(-50%,-50%) scale(.2)}12%{opacity:1;transform:translate(-50%,-50%) scale(1.08)}72%{opacity:1;transform:translate(-50%,-50%) scale(1)}100%{opacity:0;transform:translate(-50%,-50%) scale(.8)}}
+@keyframes kbadge{0%{opacity:0;transform:translate(-50%,-50%) scale(0) rotate(-15deg)}55%{transform:translate(-50%,-50%) scale(1.15) rotate(3deg)}100%{opacity:1;transform:translate(-50%,-50%) scale(1) rotate(0)}}
+@keyframes ledp{0%,100%{box-shadow:0 0 8px #ff0040,0 0 18px #ff004055}50%{box-shadow:0 0 18px #ff0040,0 0 36px #ff004033}}
+@keyframes owng{0%,100%{text-shadow:0 0 8px #ffd700,0 0 18px #ffd70066}50%{text-shadow:0 0 18px #ffd700,0 0 36px #ffd70099}}
+.kpop{animation:kpop .18s ease-out}
+.kpart{position:fixed;font-size:20px;pointer-events:none;z-index:9999;animation:kfly .65s ease-out forwards}
+.ktoast{position:fixed;top:50%;left:50%;z-index:10000;pointer-events:none;animation:ktoast 2s ease-out forwards}
+.kbadge{position:fixed;top:50%;left:50%;z-index:10001;pointer-events:none;animation:kbadge .5s cubic-bezier(.16,1,.3,1) forwards,ktoast 2.2s ease-out forwards}
+.owglow{animation:owng 2s ease-in-out infinite}
+.ledring{animation:ledp 1.5s ease-in-out infinite}
+::-webkit-scrollbar{width:3px}
+::-webkit-scrollbar-thumb{background:#1a1a3a;border-radius:2px}
+.leaflet-popup-content-wrapper{border-radius:10px !important;box-shadow:0 4px 20px rgba(0,0,0,.4) !important;}
+`;
+
+function PxBox({children,col='#00ff88',style={},onClick}){
+  return <div onClick={onClick} style={{border:`2px solid ${col}`,boxShadow:`inset 0 0 0 1px #000,0 0 10px ${col}33,3px 3px 0 #000`,...style}}>{children}</div>;
+}
+
+// ── MAIN APP ──────────────────────────────────
+function KanKan(){
+  const [xings,setXings]=useState(()=>INIT.map(c=>({...c,myTaps:0})));
+  const [scr,setScr]=useState('map');
+  const [selId,setSelId]=useState(1);
+  const [ses,setSes]=useState(0);
+  const [parts,setParts]=useState([]);
+  const [toast,setToast]=useState(null);
+  const [badgePop,setBadgePop]=useState(null);
+  const [cntKey,setCntKey]=useState(0);
+  const [btnDown,setBtnDown]=useState(false);
+  const [fbLive,setFbLive]=useState(false);
+  const stats=useRef({total:0,sesMax:0,owned:0,retake:0,speed:0,earlyBird:false,nightOwl:false,earnedIds:new Set(),speedWin:[]});
+  const hitMs=useRef(new Set());
+  const mapDivRef=useRef(null);
+  const leafMapRef=useRef(null);
+  const unsubRef=useRef(null);
+
+  // Inject CSS
+  useEffect(()=>{
+    const el=document.createElement('style');
+    el.textContent=CSS;
+    document.head.appendChild(el);
+    return()=>document.head.removeChild(el);
+  },[]);
+
+  // Firebase Firestore listener
+  useEffect(()=>{
+    if(!db) return;
+    // Seed initial data if empty
+    db.collection('crossings').get().then(snap=>{
+      if(snap.empty){
+        const batch=db.batch();
+        INIT.forEach(c=>{
+          batch.set(db.collection('crossings').doc(String(c.id)),{
+            id:c.id,name:c.name,line:c.line,area:c.area,
+            lat:c.lat,lng:c.lng,taps:c.taps,
+            owner:c.owner||null,ownerTaps:c.ownerTaps||0,
+          });
+        });
+        batch.commit();
+      }
+    });
+    // Real-time listener
+    unsubRef.current=db.collection('crossings').orderBy('id').onSnapshot(snap=>{
+      setFbLive(true);
+      const data=snap.docs.map(d=>({...d.data()}));
+      setXings(prev=>data.map(d=>({...d,myTaps:(prev.find(p=>p.id===d.id)||{}).myTaps||0})));
+    },err=>console.warn('Firestore error:',err));
+    return()=>{if(unsubRef.current)unsubRef.current();};
+  },[]);
+
+  // Leaflet map
+  useEffect(()=>{
+    if(scr!=='map') return;
+    function initMap(){
+      if(!mapDivRef.current||!window.L) return;
+      if(leafMapRef.current){leafMapRef.current.remove();leafMapRef.current=null;}
+      const L=window.L;
+      const map=L.map(mapDivRef.current,{center:[36.5,137.5],zoom:6});
+      L.tileLayer('https://cyberjapandata.gsi.go.jp/xyz/std/{z}/{x}/{y}.png',{
+        attribution:'<a href="https://maps.gsi.go.jp/development/ichiran.html">国土地理院</a>',
+        maxZoom:18,minZoom:5,
+      }).addTo(map);
+      const maxT=Math.max(...xings.map(c=>c.taps));
+      xings.forEach(c=>{
+        const lv=getLevel(c.taps),info=lvInfo(lv);
+        const r=10+(c.taps/maxT)*22;
+        const circle=L.circleMarker([c.lat,c.lng],{radius:r,color:info.col,fillColor:info.col,fillOpacity:0.55,weight:2}).addTo(map);
+        circle.bindPopup(
+          `<div style="font-family:'Noto Sans JP',sans-serif;min-width:160px;padding:4px">
+            <div style="font-weight:700;font-size:13px;margin-bottom:2px">${c.name}</div>
+            <div style="font-size:11px;color:#666;margin-bottom:6px">${c.line} · ${c.area}</div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <span style="font-size:20px">${info.emoji}</span>
+              <span style="font-size:18px;font-weight:900;color:${info.col}">Lv.${lv}</span>
+              <span style="font-size:14px;color:#e8002d;font-weight:700">${fmt(c.taps)}</span>
+            </div>
+            ${c.owner?`<div style="margin-top:5px;font-size:12px;color:#b8860b">👑 ${c.owner}</div>`:''}
+          </div>`
+        );
+      });
+      leafMapRef.current=map;
+    }
+    setTimeout(initMap,100);
+    return()=>{if(leafMapRef.current){leafMapRef.current.remove();leafMapRef.current=null;}};
+  },[scr,xings]);
+
+  const sel=xings.find(c=>c.id===selId);
+  const sorted=[...xings].sort((a,b)=>b.taps-a.taps);
+  const total=xings.reduce((s,c)=>s+c.taps,0);
+  const curLv=sel?getLevel(sel.taps):0;
+  const curLvI=lvInfo(curLv);
+  const curPrg=sel?lvPrg(sel.taps):{pct:0,rem:1000};
+  const curRnk=sorted.findIndex(c=>c.id===selId)+1;
+  const btnE=ses>=500?'💀':ses>=200?'👹':ses>=100?'💢':ses>=50?'🤬':'😤';
+  const btnLbl=ses>=200?'BERSERK!':ses>=100?'TILT!!':ses>=50?'RAGE!':'PUSH!';
+  const earned=BADGES.filter(b=>b.chk(stats.current));
+
+  function toast_(text,col='#ffd700',special=false){setToast({text,col,special});setTimeout(()=>setToast(null),2000);}
+
+  const handleTap=useCallback(()=>{
+    const c=xings.find(x=>x.id===selId);if(!c)return;
+    const oldLv=getLevel(c.taps),ns=ses+1;
+    const now=Date.now(),st=stats.current;
+    st.speedWin=[...st.speedWin.filter(t=>now-t<10000),now];
+    st.speed=Math.max(st.speed,st.speedWin.length);
+    const h=new Date().getHours();
+    if(h===6||h===7)st.earlyBird=true;
+    if(h===0||h===1)st.nightOwl=true;
+    st.total++;st.sesMax=Math.max(st.sesMax,ns);
+    const myTaps=(c.myTaps||0)+1;
+    let newOwner=c.owner,newOwnerTaps=c.ownerTaps;
+    if(myTaps>c.ownerTaps){
+      if(c.owner&&c.owner!==MY_NAME)st.retake++;
+      newOwner=MY_NAME;newOwnerTaps=myTaps;
+      st.owned=xings.filter(x=>x.id===selId?true:x.owner===MY_NAME).length;
+    }
+    setXings(prev=>prev.map(x=>x.id===selId?{...x,taps:x.taps+1,owner:newOwner,ownerTaps:newOwnerTaps,myTaps}:x));
+    setSes(ns);setCntKey(k=>k+1);
+    // Firestore書き込み
+    if(db){
+      const ref=db.collection('crossings').doc(String(selId));
+      const upd={taps:firebase.firestore.FieldValue.increment(1)};
+      if(newOwner===MY_NAME&&c.owner!==MY_NAME){upd.owner=MY_NAME;upd.ownerTaps=myTaps;}
+      ref.update(upd).catch(e=>console.warn(e));
+    }
+    if(ns%10===0){SFX.tapHard();if(navigator.vibrate)navigator.vibrate([22,8,14]);}
+    else{SFX.tap();if(navigator.vibrate)navigator.vibrate(12);}
+    setBtnDown(true);setTimeout(()=>setBtnDown(false),110);
+    const ems=['💢','😤','😡','🔥','⚡','❗','💥'];
+    const np=Array.from({length:7},(_,i)=>({id:Date.now()+i,e:ems[~~(Math.random()*ems.length)],
+      dx:(Math.cos((i/7)*Math.PI*2+(Math.random()-.5))*(60+Math.random()*80)).toFixed(0)+'px',
+      dy:(Math.sin((i/7)*Math.PI*2+(Math.random()-.5))*(60+Math.random()*80)).toFixed(0)+'px'}));
+    setParts(p=>[...p,...np]);
+    setTimeout(()=>setParts(p=>p.filter(x=>!np.find(n=>n.id===x.id))),700);
+    const newLv=getLevel(c.taps+1);
+    if(newLv>oldLv){SFX.levelUp();if(navigator.vibrate)navigator.vibrate([30,20,30,20,80]);toast_(`LEVEL UP! Lv.${newLv} ${lvInfo(newLv).emoji}`,lvInfo(newLv).col,true);}
+    if(newOwner===MY_NAME&&c.owner!==MY_NAME){SFX.owner();toast_('👑 オーナー獲得！','#ffd700',true);}
+    if(MS[ns]&&!hitMs.current.has(ns)){hitMs.current.add(ns);SFX.milestone();toast_(MS[ns],'#ff0040');}
+    BADGES.forEach(b=>{
+      if(!st.earnedIds.has(b.id)&&b.chk(st)){st.earnedIds.add(b.id);SFX.badge();setBadgePop(b);setTimeout(()=>setBadgePop(null),2200);}
+    });
+  },[xings,ses,selId]);
+
+  function changeXing(id){setSelId(id);setSes(0);hitMs.current.clear();}
+  function navTo(s){SFX.nav();setScr(s);}
+
+  const BG='#080812',SURF='#0d0d20',SURF2='#10102a',BDR='#1c1c3c';
+  const RED='#ff0040',GRN='#00ff88',CYN='#00ccff',YEL='#ffd700',DIM='#3a3a6a';
+  const PIX="'Press Start 2P',monospace",NOTO="'Noto Sans JP',sans-serif";
+  const ts=(c)=>`0 0 10px ${c},0 0 20px ${c}66`;
+
+  return (
+    <div style={{display:'flex',flexDirection:'column',height:'100dvh',background:BG,color:'#e0e0ff',
+      fontFamily:NOTO,overflow:'hidden',maxWidth:480,margin:'0 auto',position:'relative',animation:'crtfl 8s infinite'}}>
+
+      {/* Scanlines */}
+      <div style={{position:'fixed',inset:0,pointerEvents:'none',zIndex:9990,
+        background:'repeating-linear-gradient(0deg,transparent,transparent 2px,rgba(0,0,0,0.04) 2px,rgba(0,0,0,0.04) 4px)'}}/>
+
+      {/* HEADER */}
+      <div style={{background:SURF,borderBottom:`2px solid ${RED}`,flexShrink:0,overflow:'hidden',boxShadow:`0 2px 24px ${RED}44`}}>
+        <div style={{height:3,background:`repeating-linear-gradient(-45deg,${RED} 0,${RED} 5px,${YEL} 5px,${YEL} 10px)`}}/>
+        <div style={{background:'#080008',padding:'2px 0',overflow:'hidden',borderBottom:`1px solid ${RED}33`}}>
+          <span style={{display:'inline-block',animation:'marquee 14s linear infinite',whiteSpace:'nowrap',
+            paddingLeft:'100%',fontFamily:PIX,fontSize:7,color:RED,textShadow:ts(RED)}}>
+            ★ KANKANN v2.0 ★ 踏切イライラ計測中 ★ オーナーを目指せ！ ★ 全国ランキング参戦！ ★
+          </span>
+        </div>
+        <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',padding:'8px 14px 10px'}}>
+          <div style={{display:'flex',alignItems:'center',gap:8}}>
+            <span style={{fontSize:22}}>🚦</span>
+            <div>
+              <div style={{fontFamily:PIX,fontSize:13,color:RED,textShadow:ts(RED),letterSpacing:1}}>KANKANN</div>
+              <div style={{fontFamily:PIX,fontSize:6,color:DIM,marginTop:3}}>踏切イライラMAP</div>
+            </div>
+          </div>
+          <div style={{textAlign:'right'}}>
+            <div style={{fontFamily:PIX,fontSize:10,color:YEL,textShadow:ts(YEL)}}>{fmt(total)}</div>
+            <div style={{fontFamily:PIX,fontSize:6,color:DIM,marginTop:2}}>NATION TOTAL</div>
+            <div style={{display:'flex',alignItems:'center',gap:4,justifyContent:'flex-end',marginTop:3}}>
+              <div style={{width:6,height:6,borderRadius:'50%',background:fbLive?GRN:'#ff8800',boxShadow:fbLive?`0 0 6px ${GRN}`:'0 0 6px #ff8800'}}/>
+              <span style={{fontFamily:PIX,fontSize:5,color:fbLive?GRN:'#ff8800'}}>{fbLive?'LIVE':'DEMO'}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* SCREENS */}
+      <div style={{flex:1,overflow:'hidden',position:'relative'}}>
+
+        {/* MAP */}
+        {scr==='map'&&(
+          <div style={{position:'absolute',inset:0,background:BG}}>
+            <div ref={mapDivRef} style={{position:'absolute',inset:0,zIndex:1}}/>
+            <div style={{position:'absolute',bottom:10,left:10,zIndex:1000,
+              background:'rgba(8,8,18,0.88)',border:`1px solid ${BDR}`,borderRadius:6,padding:'7px 10px'}}>
+              <div style={{fontFamily:PIX,fontSize:6,color:DIM,marginBottom:5}}>LEVEL</div>
+              {[[0,'Lv0'],[5,'Lv5'],[10,'Lv10'],[30,'Lv30'],[50,'Lv50'],[80,'Lv80+']].map(([lv,name])=>(
+                <div key={lv} style={{display:'flex',alignItems:'center',gap:5,marginBottom:3}}>
+                  <div style={{width:9,height:9,borderRadius:'50%',background:lvInfo(lv).col,boxShadow:`0 0 5px ${lvInfo(lv).col}`}}/>
+                  <span style={{fontFamily:PIX,fontSize:5,color:'#5555aa'}}>{name}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* TAP */}
+        {scr==='tap'&&(
+          <div style={{position:'absolute',inset:0,overflowY:'auto',padding:'12px',
+            background:BG,display:'flex',flexDirection:'column',alignItems:'center',gap:11}}>
+            <PxBox col={CYN} style={{width:'100%',padding:'10px 12px'}}>
+              <div style={{fontFamily:PIX,fontSize:7,color:CYN,marginBottom:6,textShadow:ts(CYN)}}>SELECT CROSSING</div>
+              <select value={selId} onChange={e=>changeXing(Number(e.target.value))}
+                style={{width:'100%',background:'#06060e',color:'#e0e0ff',border:`1px solid ${CYN}55`,
+                  padding:'8px',fontFamily:NOTO,fontSize:13,outline:'none',appearance:'none',cursor:'pointer'}}>
+                {xings.map(c=><option key={c.id} value={c.id}>{c.owner===MY_NAME?'👑':''}{c.name}（{c.line}）</option>)}
+              </select>
+            </PxBox>
+
+            {sel&&(
+              <PxBox col={sel.owner===MY_NAME?YEL:BDR} style={{width:'100%',padding:'9px 12px'}}>
+                <div style={{display:'flex',justifyContent:'space-between',alignItems:'center'}}>
+                  <div>
+                    <div style={{fontFamily:PIX,fontSize:6,color:DIM,marginBottom:4}}>OWNER</div>
+                    {sel.owner
+                      ?<div className={sel.owner===MY_NAME?'owglow':''} style={{fontFamily:PIX,fontSize:9,color:YEL}}>👑 {sel.owner} ({fmt(sel.ownerTaps)})</div>
+                      :<div style={{fontFamily:PIX,fontSize:8,color:DIM}}>-- 空位 --</div>}
+                  </div>
+                  <div style={{textAlign:'right'}}>
+                    <div style={{fontFamily:PIX,fontSize:6,color:DIM,marginBottom:4}}>MY TAPS</div>
+                    <div style={{fontFamily:PIX,fontSize:9,color:GRN,textShadow:ts(GRN)}}>{fmt(sel.myTaps||0)}</div>
+                  </div>
+                </div>
+                {sel.owner&&sel.owner!==MY_NAME&&(
+                  <div style={{fontFamily:PIX,fontSize:6,color:RED,marginTop:6,textAlign:'center',textShadow:ts(RED)}}>
+                    ⚡ あと{fmt(Math.max(0,sel.ownerTaps-(sel.myTaps||0)+1))}タップで奪取！
+                  </div>
+                )}
+              </PxBox>
+            )}
+
+            <div style={{textAlign:'center'}}>
+              <div style={{fontFamily:PIX,fontSize:7,color:DIM,marginBottom:4,letterSpacing:2}}>SESSION COMBO</div>
+              <span key={cntKey} className="kpop"
+                style={{fontFamily:PIX,fontSize:58,color:RED,display:'inline-block',textShadow:ts(RED)}}>
+                {ses}
+              </span>
+            </div>
+
+            <div style={{position:'relative',padding:22}}>
+              <div className="ledring" style={{position:'absolute',inset:6,borderRadius:'50%',border:`2px solid ${RED}`,opacity:.35,pointerEvents:'none'}}/>
+              <div className="ledring" style={{position:'absolute',inset:-6,borderRadius:'50%',border:`1px solid ${RED}`,opacity:.15,pointerEvents:'none',animationDelay:'.4s'}}/>
+              <button
+                onTouchStart={e=>{e.preventDefault();handleTap();}}
+                onClick={handleTap}
+                style={{width:182,height:182,borderRadius:'50%',border:'none',cursor:'pointer',
+                  userSelect:'none',WebkitUserSelect:'none',position:'relative',zIndex:1,
+                  background:btnDown?`radial-gradient(circle at 50% 60%,#cc0030,#880020)`:`radial-gradient(circle at 38% 32%,#ff4466,${RED} 55%,#9e001f 100%)`,
+                  transform:btnDown?'translateY(6px) scale(0.92)':'translateY(0) scale(1)',
+                  boxShadow:btnDown?`0 0 16px ${RED}66,inset 0 -2px 0 #6a0018`:`0 8px 0 #6a0018,0 0 40px ${RED}88,0 0 80px ${RED}33,inset 0 2px 4px rgba(255,255,255,.18)`,
+                  transition:'transform .07s,box-shadow .07s,background .07s',
+                  display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',gap:5}}>
+                <span style={{fontSize:54,lineHeight:1,transform:btnDown?'scale(.85)':'scale(1)',transition:'transform .07s'}}>{btnE}</span>
+                <span style={{fontFamily:PIX,fontSize:10,color:'#fff',textShadow:'0 2px 4px rgba(0,0,0,.9)',letterSpacing:1}}>{btnLbl}</span>
+              </button>
+            </div>
+
+            {sel&&(
+              <PxBox col={curLvI.col} style={{width:'100%',padding:'10px 12px'}}>
+                <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',marginBottom:8}}>
+                  <div style={{display:'flex',alignItems:'center',gap:8}}>
+                    <span style={{fontSize:24}}>{curLvI.emoji}</span>
+                    <div>
+                      <div style={{fontFamily:PIX,fontSize:13,color:curLvI.col,textShadow:ts(curLvI.col)}}>Lv.{curLv}</div>
+                      <div style={{fontFamily:PIX,fontSize:7,color:'#7777bb',marginTop:3}}>{curLvI.name}</div>
+                    </div>
+                  </div>
+                  <div style={{textAlign:'right'}}>
+                    <div style={{fontFamily:PIX,fontSize:11,color:RED,textShadow:ts(RED)}}>{fmt(sel.taps)}</div>
+                    <div style={{fontFamily:PIX,fontSize:6,color:DIM,marginTop:3}}>RANK #{curRnk}</div>
+                  </div>
+                </div>
+                {curLv<100&&<>
+                  <div style={{background:'#06060e',border:`1px solid ${BDR}`,height:10,overflow:'hidden',marginBottom:4}}>
+                    <div style={{height:'100%',width:`${curPrg.pct}%`,transition:'width .25s',
+                      background:`linear-gradient(90deg,${curLvI.col}88,${curLvI.col})`,boxShadow:`0 0 8px ${curLvI.col}`}}/>
+                  </div>
+                  <div style={{fontFamily:PIX,fontSize:6,color:DIM,textAlign:'right'}}>NEXT Lv.{curLv+1}: -{fmt(curPrg.rem)}</div>
+                </>}
+              </PxBox>
+            )}
+            <div style={{fontFamily:PIX,fontSize:6,color:'#2a2a4a',paddingBottom:4}}>TAP DURING WAITING!</div>
+          </div>
+        )}
+
+        {/* RANKING */}
+        {scr==='rank'&&(
+          <div style={{position:'absolute',inset:0,overflowY:'auto',padding:'10px 10px 0',background:BG}}>
+            <div style={{fontFamily:PIX,fontSize:10,color:YEL,textAlign:'center',marginBottom:12,textShadow:ts(YEL),letterSpacing:3}}>HIGH SCORE</div>
+            {sorted.map((c,i)=>{
+              const rank=i+1,lv=getLevel(c.taps),info=lvInfo(lv);
+              const medal=rank===1?'🥇':rank===2?'🥈':rank===3?'🥉':rank;
+              const isMe=c.id===selId,bar=(c.taps/sorted[0].taps)*100;
+              return(
+                <PxBox key={c.id} col={isMe?info.col:BDR} style={{marginBottom:8,padding:'9px 10px',position:'relative',overflow:'hidden'}}>
+                  <div style={{position:'absolute',left:0,top:0,bottom:0,width:`${bar}%`,
+                    background:`linear-gradient(90deg,${info.col}18,transparent)`,pointerEvents:'none'}}/>
+                  <div style={{display:'flex',alignItems:'center',gap:9,position:'relative'}}>
+                    <div style={{fontFamily:PIX,fontSize:rank<=3?18:11,minWidth:36,textAlign:'center',
+                      color:rank===1?YEL:rank===2?'#c0c0c0':rank===3?'#cd7f32':DIM}}>{medal}</div>
+                    <div style={{flex:1,minWidth:0}}>
+                      <div style={{display:'flex',alignItems:'center',gap:5,flexWrap:'wrap',marginBottom:3}}>
+                        <span style={{fontFamily:PIX,fontSize:7}}>{c.name}</span>
+                        <span style={{fontFamily:PIX,fontSize:6,background:info.col,color:'#000',padding:'1px 5px'}}>Lv.{lv}</span>
+                        {c.owner&&<span className={c.owner===MY_NAME?'owglow':''} style={{fontFamily:PIX,fontSize:6,color:YEL}}>👑{c.owner}</span>}
+                        {isMe&&<span style={{fontFamily:PIX,fontSize:5,color:RED,border:`1px solid ${RED}`,padding:'1px 3px'}}>YOU</span>}
+                      </div>
+                      <div style={{fontSize:9,color:DIM}}>{c.line}</div>
+                    </div>
+                    <div style={{textAlign:'right',flexShrink:0}}>
+                      <div style={{fontFamily:PIX,fontSize:10,color:RED,textShadow:ts(RED)}}>{fmt(c.taps)}</div>
+                      <div style={{fontFamily:PIX,fontSize:6,color:DIM,marginTop:2}}>TAPS</div>
+                    </div>
+                  </div>
+                </PxBox>
+              );
+            })}
+            <div style={{fontFamily:PIX,fontSize:6,color:'#222244',textAlign:'center',padding:'10px 0 18px'}}>REALTIME DATA</div>
+          </div>
+        )}
+
+        {/* BADGE */}
+        {scr==='badge'&&(
+          <div style={{position:'absolute',inset:0,overflowY:'auto',padding:'10px',background:BG}}>
+            <div style={{fontFamily:PIX,fontSize:9,color:GRN,textAlign:'center',marginBottom:4,textShadow:ts(GRN)}}>ACHIEVEMENTS</div>
+            <div style={{fontFamily:PIX,fontSize:7,color:DIM,textAlign:'center',marginBottom:12}}>{earned.length} / {BADGES.length} UNLOCKED</div>
+            <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:8}}>
+              {BADGES.map(b=>{
+                const ok=!!earned.find(x=>x.id===b.id);
+                return(
+                  <PxBox key={b.id} col={ok?GRN:BDR} style={{padding:'10px 8px',textAlign:'center',opacity:ok?1:.4,transition:'opacity .2s'}}>
+                    <div style={{fontSize:28,marginBottom:5,filter:ok?`drop-shadow(0 0 6px ${GRN})`:'grayscale(1)'}}>{b.icon}</div>
+                    <div style={{fontFamily:PIX,fontSize:7,color:ok?GRN:DIM,marginBottom:4,textShadow:ok?ts(GRN):'none'}}>{b.name}</div>
+                    <div style={{fontSize:9,color:'#4444aa',lineHeight:1.5}}>{b.desc}</div>
+                    <div style={{fontFamily:PIX,fontSize:6,color:ok?GRN:'#2a2a4a',marginTop:5}}>{ok?'✓ UNLOCKED':'LOCKED'}</div>
+                  </PxBox>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* NAV */}
+      <div style={{display:'flex',background:SURF,borderTop:`2px solid ${RED}`,flexShrink:0,boxShadow:`0 -2px 20px ${RED}33`}}>
+        {[['map','🗾','MAP'],['tap','😤','TAP'],['rank','🏆','RANK'],['badge','🏅','BADGE']].map(([s,icon,label])=>(
+          <button key={s} onClick={()=>navTo(s)}
+            style={{flex:1,display:'flex',flexDirection:'column',alignItems:'center',justifyContent:'center',
+              padding:'7px 0 9px',cursor:'pointer',border:'none',
+              background:scr===s?`${RED}1a`:'transparent',
+              borderTop:scr===s?`2px solid ${RED}`:'2px solid transparent',
+              color:scr===s?RED:DIM,fontFamily:PIX,fontSize:6,gap:3,transition:'all .12s',
+              boxShadow:scr===s?`0 0 14px ${RED}33 inset`:'none'}}>
+            <span style={{fontSize:18,lineHeight:1,filter:scr===s?`drop-shadow(0 0 5px ${RED})`:'none'}}>{icon}</span>
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {parts.map(p=><div key={p.id} className="kpart" style={{left:'50%',top:'42%','--dx':p.dx,'--dy':p.dy}}>{p.e}</div>)}
+      {toast&&(
+        <div className="ktoast" style={{fontFamily:PIX,fontSize:toast.special?11:12,color:toast.col,
+          background:toast.special?SURF2:'#08080a',border:`3px solid ${toast.col}`,
+          padding:'13px 20px',boxShadow:`0 0 30px ${toast.col}88,4px 4px 0 #000`,textShadow:ts(toast.col)}}>
+          {toast.text}
+        </div>
+      )}
+      {badgePop&&(
+        <div className="kbadge" style={{background:SURF,border:`3px solid ${GRN}`,
+          boxShadow:`0 0 40px ${GRN}88,4px 4px 0 #000`,padding:'20px 26px',textAlign:'center'}}>
+          <div style={{fontSize:42,marginBottom:8}}>{badgePop.icon}</div>
+          <div style={{fontFamily:PIX,fontSize:7,color:GRN,textShadow:ts(GRN),marginBottom:5}}>BADGE UNLOCKED!</div>
+          <div style={{fontFamily:PIX,fontSize:10,color:YEL,marginBottom:5}}>{badgePop.name}</div>
+          <div style={{fontSize:10,color:'#7777bb'}}>{badgePop.desc}</div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<KanKan/>);
+</script>
+</body>
+</html>
